@@ -1,0 +1,88 @@
+name: Cache pure i386 Wine runtime
+
+on:
+  push:
+    branches:
+      - toolchain-cache-20260811
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Install a complete i386 dependency set
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            wine32:i386 \
+            file \
+            xz-utils
+
+      - name: Download and verify pure i386 Wine
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p portable-i386/wine portable-i386/root
+          cd portable-i386
+          curl --fail --location --retry 5 --retry-all-errors \
+            --output wine-11.13-x86.tar.xz \
+            https://github.com/Kron4ek/Wine-Builds/releases/download/11.13/wine-11.13-x86.tar.xz
+          echo '8f4aeb55360cd1bb93fcc4bdab49e0b134b6d0e0c6d075a0eb7694790beeb503  wine-11.13-x86.tar.xz' \
+            | sha256sum --check --strict
+          tar -xJf wine-11.13-x86.tar.xz -C wine --strip-components=1
+          file wine/bin/wine wine/bin/wineserver | tee wine-elf.txt
+
+      - name: Capture every resolved i386 Unix dependency
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd portable-i386
+          : > resolved-libraries.txt
+          while IFS= read -r -d '' binary; do
+            if file -b "$binary" | grep -q 'ELF 32-bit'; then
+              LD_LIBRARY_PATH="$PWD/wine/lib:$PWD/wine/lib/wine/i386-unix" \
+                ldd "$binary" 2>/dev/null \
+                | awk '{ for (i = 1; i <= NF; ++i) if ($i ~ /^\//) print $i }' \
+                >> resolved-libraries.txt || true
+            fi
+          done < <(find wine -type f -print0)
+          printf '%s\n' /lib/ld-linux.so.2 >> resolved-libraries.txt
+          sort -u -o resolved-libraries.txt resolved-libraries.txt
+
+          while IFS= read -r library; do
+            test -e "$library"
+            cp -a --parents "$library" root/
+            target=$(readlink -f "$library")
+            if test "$target" != "$library"; then
+              cp -a --parents "$target" root/
+            fi
+          done < resolved-libraries.txt
+
+          find root -type f -o -type l | sort > runtime-inventory.txt
+          du -sh wine root | tee runtime-size.txt
+          sha256sum wine-11.13-x86.tar.xz > SHA256SUMS
+          tar -cJf portable-i386-runtime.tar.xz wine root \
+            resolved-libraries.txt runtime-inventory.txt runtime-size.txt SHA256SUMS
+          sha256sum portable-i386-runtime.tar.xz > portable-i386-runtime.sha256
+          ls -lh portable-i386-runtime.tar.xz
+
+      - name: Upload verified portable i386 runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-i386-wine
+          path: |
+            portable-i386/portable-i386-runtime.tar.xz
+            portable-i386/portable-i386-runtime.sha256
+            portable-i386/wine-elf.txt
+            portable-i386/runtime-size.txt
+            portable-i386/resolved-libraries.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
