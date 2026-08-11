@@ -1,0 +1,35 @@
+name: Cache static qemu-i386
+
+on:
+  push:
+    branches:
+      - toolchain-cache-20260811
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install and fingerprint qemu-i386-static
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          mkdir -p qemu-i386
+          cp -a /usr/bin/qemu-i386-static qemu-i386/
+          file qemu-i386/qemu-i386-static | tee qemu-i386/file.txt
+          sha256sum qemu-i386/qemu-i386-static | tee qemu-i386/SHA256SUMS
+
+      - name: Upload qemu-i386-static
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-i386-static
+          path: qemu-i386
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
